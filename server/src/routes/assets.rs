@@ -310,8 +310,96 @@ async fn handle_assets_batch(
             Json(response_entries).into_response()
         }
     } else {
-        tracing::error!("cookie.txt not found or unreadable. Required for Asset Grab Mode.");
-        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        // Regular/Offline mode: batch-proxy public assets through the real
+        // asset delivery endpoint when no .ROBLOSECURITY cookie is required.
+        // Downloaded bytes are cached under static/assets/{assetId} so future
+        // hosts and joins serve models/textures without another network request.
+        let client = reqwest::Client::builder()
+            .gzip(true)
+            .deflate(true)
+            .build()
+            .unwrap_or_default();
+
+        if let Ok(res) = client
+            .post("https://assetdelivery.roblox.com/v1/assets/batch")
+            .header("User-Agent", "RobloxStudio/WinInet")
+            .json(&requests)
+            .send()
+            .await
+        {
+            if res.status().is_success()
+                && let Ok(mut batch_response) = res.json::<Vec<BatchResponseEntry>>().await
+            {
+                for entry in &mut batch_response {
+                    if let Some(&asset_id) = request_map.get(&entry.requestId) {
+                        let file_path = PathBuf::from("static/assets").join(asset_id.to_string());
+                        if !file_path.exists()
+                            && let Some(location) = &entry.location
+                            && let Ok(download_res) = client.get(location).send().await
+                            && download_res.status().is_success()
+                        {
+                            if let Some(parent) = file_path.parent() {
+                                let _ = tokio::fs::create_dir_all(parent).await;
+                            }
+                            if let Ok(bytes) = download_res.bytes().await
+                                && let Ok(mut file) = File::create(&file_path).await
+                            {
+                                let _ = file.write_all(&bytes).await;
+                                tracing::info!("Fetched public asset: {}", asset_id);
+                            }
+                        }
+                        entry.location = Some(format!("http://127.0.0.1/ddl/{}", asset_id));
+                    }
+                }
+                return Json(batch_response).into_response();
+            }
+        }
+
+        // As a final fallback, answer from the local cache; if an asset is not
+        // public or unavailable, Studio will receive a normal 404.
+        let mut existing_assets = std::collections::HashSet::new();
+        let asset_dir = PathBuf::from("static/assets");
+        if let Ok(mut entries) = tokio::fs::read_dir(&asset_dir).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                if let Some(stem) = entry.path().file_stem() {
+                    existing_assets.insert(stem.to_string_lossy().to_string());
+                }
+            }
+        }
+        let response_entries: Vec<BatchResponseEntry> = requests
+            .into_iter()
+            .map(|req| {
+                let id = req.assetId.to_string();
+                if existing_assets.contains(&id) {
+                    BatchResponseEntry {
+                        location: Some(format!("http://127.0.0.1/ddl/{}", req.assetId)),
+                        requestId: req.requestId,
+                        isArchived: false,
+                        assetTypeId: crate::asset_types::asset_type_to_id(&req.assetType).unwrap_or(1) as i64,
+                        isRecordable: true,
+                        errors: None,
+                        contentRepresentationSpecifier: None,
+                        assetMetadatas: None,
+                    }
+                } else {
+                    BatchResponseEntry {
+                        location: None,
+                        requestId: req.requestId,
+                        isArchived: false,
+                        assetTypeId: 0,
+                        isRecordable: false,
+                        errors: Some(vec![BatchError {
+                            code: 404,
+                            message: "Public asset was not available".to_string(),
+                            custom_error_code: 14,
+                        }]),
+                        contentRepresentationSpecifier: None,
+                        assetMetadatas: None,
+                    }
+                }
+            })
+            .collect();
+        Json(response_entries).into_response()
     }
 }
 
@@ -345,8 +433,8 @@ async fn serve_asset_logic(
 ) -> Response {
     let mode = &state.mode;
 
-    let filename = if let Some(crpl_val) = crpl {
-        if let Ok(decoded) = decode(&crpl_val) {
+    let filename = if let Some(crpl_val) = crpl.as_ref() {
+        if let Ok(decoded) = decode(crpl_val) {
             let hash = format!("{:x}", md5::compute(decoded.as_bytes()));
             format!("{}-{}", id, hash)
         } else {
@@ -373,6 +461,42 @@ async fn serve_asset_logic(
     }
 
     let file_path = PathBuf::from("static/assets").join(&filename);
+
+    // Public assets do not require a login cookie.  In all offline modes,
+    // fetch the real asset on demand and cache it in static/assets so the
+    // same models/textures can be loaded by every friend joining later.
+    if !file_path.exists() {
+        let url = if let Some(crpl_val) = crpl {
+            format!(
+                "https://assetdelivery.roblox.com/v1/asset/?id={id}&contentRepresentationPriorityList={crpl_val}&permissionContext=ignoreUniverse&xcachesplit=0"
+            )
+        } else {
+            format!(
+                "https://assetdelivery.roblox.com/v1/asset/?id={id}&permissionContext=ignoreUniverse&xcachesplit=0"
+            )
+        };
+        let client = reqwest::Client::builder()
+            .gzip(true)
+            .deflate(true)
+            .build()
+            .unwrap_or_default();
+        if let Ok(res) = client
+            .get(&url)
+            .header("User-Agent", "RobloxStudio/WinInet")
+            .send()
+            .await
+            && res.status().is_success()
+            && let Ok(bytes) = res.bytes().await
+        {
+            if let Some(parent) = file_path.parent() {
+                let _ = tokio::fs::create_dir_all(parent).await;
+            }
+            if let Ok(mut file) = File::create(&file_path).await {
+                let _ = file.write_all(&bytes).await;
+                tracing::info!("Fetched public asset: {}", id);
+            }
+        }
+    }
 
     if mode == "Asset Grab Mode" {
         let url = if let Some(crpl_val) = req.uri().query().and_then(|q| {
