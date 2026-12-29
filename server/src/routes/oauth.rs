@@ -21,11 +21,29 @@ pub fn routes() -> Router<Arc<AppState>> {
             ServeFile::new("static/auth/OAuth/openid.json"),
         )
         .route("/v1/token", post(generate_token))
-        .route_service(
-            "/v1/userinfo",
-            ServeFile::new("static/auth/OAuth/userinfo.json"),
-        )
+        .route("/v1/userinfo", get(serve_userinfo).post(serve_userinfo))
         .route("/v1/authorize", get(serve_authorize))
+}
+
+async fn serve_userinfo() -> impl IntoResponse {
+    let identity: Value = match tokio::fs::read_to_string("static/user/Users/authenticated.json").await {
+        Ok(s) => serde_json::from_str(&s).unwrap_or_else(|_| serde_json::json!({"id": 1, "name": "Roblox", "displayName": "Roblox"})),
+        Err(_) => serde_json::json!({"id": 1, "name": "Roblox", "displayName": "Roblox"}),
+    };
+    let id = identity.get("id").and_then(|v| v.as_i64()).unwrap_or(1);
+    let name = identity.get("name").and_then(|v| v.as_str()).unwrap_or("Roblox");
+    Json(serde_json::json!({
+        "sub": id.to_string(),
+        "name": name,
+        "nickname": name,
+        "preferred_username": name,
+        "profile": format!("https://www.roblox.com/users/{}/profile", id),
+        "picture": "http://localhost/headshot",
+        "age_bracket": "Age13OrOver",
+        "premium": false,
+        "roles": [],
+        "internal_user": false
+    }))
 }
 
 /// Serves the embedded-WebView authorization page and sets `.ROBLOSECURITY`
