@@ -1,8 +1,8 @@
 use axum::{
     Router,
-    http::{HeaderValue, StatusCode},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Json},
-    routing::post,
+    routing::{get, post},
 };
 use base64::{Engine as _, engine::general_purpose};
 use rand::Rng;
@@ -25,10 +25,33 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/v1/userinfo",
             ServeFile::new("static/auth/OAuth/userinfo.json"),
         )
-        .route_service(
-            "/v1/authorize",
-            ServeFile::new("static/auth/OAuth/authorize.html"),
-        )
+        .route("/v1/authorize", get(serve_authorize))
+}
+
+/// Serves the embedded-WebView authorization page and sets `.ROBLOSECURITY`
+/// directly on the HTML response so WebView2's SetCookie handler caches it.
+/// The native `/v1/token` cookie is never seen by WebView2, which left
+/// StudioCookieManager without a cached security cookie to persist.
+async fn serve_authorize() -> impl IntoResponse {
+    let content = match tokio::fs::read_to_string("static/auth/OAuth/authorize.html").await {
+        Ok(c) => c,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to read authorize.html",
+            )
+                .into_response();
+        }
+    };
+    let cookie = ".ROBLOSECURITY=_|WARNING:-DO-NOT-SHARE-THIS.--Sharing-this-will-allow-someone-to-log-in-as-you-and-to-steal-your-ROBUX-and-items.|offline; Path=/; Domain=localhost; Secure; SameSite=Lax; HttpOnly";
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::SET_COOKIE, cookie),
+        ],
+        content,
+    )
+        .into_response()
 }
 
 async fn generate_token() -> impl IntoResponse {
@@ -55,6 +78,13 @@ async fn generate_token() -> impl IntoResponse {
         }
     };
 
+    let identity: Value = match tokio::fs::read_to_string("static/user/Users/authenticated.json").await {
+        Ok(s) => serde_json::from_str(&s).unwrap_or_else(|_| serde_json::json!({"id": 1, "name": "Roblox", "displayName": "Roblox"})),
+        Err(_) => serde_json::json!({"id": 1, "name": "Roblox", "displayName": "Roblox"}),
+    };
+    let identity_id = identity.get("id").and_then(|v| v.as_i64()).unwrap_or(1).to_string();
+    let identity_name = identity.get("name").and_then(|v| v.as_str()).unwrap_or("Roblox").to_string();
+
     let epoch_time_now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -77,7 +107,7 @@ async fn generate_token() -> impl IntoResponse {
     let aid = hex::encode(aid_bytes);
 
     let access_token_payload = serde_json::json!({
-        "sub": "1",
+        "sub": identity_id.clone(),
         "aid": aid,
         "scope": "age:read credentials:read openid:read premium:read profile:read roles:read",
         "jti": jti,
@@ -89,12 +119,12 @@ async fn generate_token() -> impl IntoResponse {
     });
 
     let id_token_payload = serde_json::json!({
-        "sub": "1",
-        "name": "Roblox",
-        "nickname": "Roblox",
-        "preferred_username": "Roblox",
+        "sub": identity_id.clone(),
+        "name": identity_name.clone(),
+        "nickname": identity_name.clone(),
+        "preferred_username": identity_name,
         "created_at": epoch_time_now,
-        "profile": "https://www.roblox.com/users/1/profile",
+        "profile": format!("https://www.roblox.com/users/{}/profile", identity_id),
         "picture":"http://localhost/headshot",
         "id": jti,
         "nonce":"id-roblox","jti":jti,"nbf":epoch_time_now,"exp":epoch_time_now,"iat":epoch_time_now,"iss":"https://apis.roblox.com/oauth/","aud":"1"

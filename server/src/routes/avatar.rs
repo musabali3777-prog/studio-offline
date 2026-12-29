@@ -38,6 +38,9 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/avatar/api/upload/{id}", post(upload_part))
         .route("/avatar/api/reset/{id}", post(reset_part))
         .route("/avatar/file/{id}", get(get_avatar_file))
+        .route("/v1/users/{id}/avatar", get(get_user_avatar))
+        .route("/v1/users/{id}/currently-wearing", get(get_user_avatar))
+        .route("/v1/avatar-rules", get(get_avatar_rules))
 }
 
 async fn avatar_ui() -> impl IntoResponse {
@@ -102,6 +105,33 @@ async fn reset_part(Path(id): Path<String>) -> Response {
         let _ = fs::remove_file(&file_path).await;
     }
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
+async fn get_user_avatar(Path(_id): Path<String>) -> Response {
+    match fs::read("static/avatar/avatar_profile.json").await {
+        Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(profile) => {
+                if let Some(avatar) = profile.get("avatar") {
+                    Json(avatar.clone()).into_response()
+                } else {
+                    Json(profile).into_response()
+                }
+            }
+            Err(_) => Json(serde_json::json!({"assets": [], "bodyColors": {}, "playerAvatarType": "R15", "scale": {}})).into_response(),
+        },
+        Err(_) => Json(serde_json::json!({"assets": [], "bodyColors": {}, "playerAvatarType": "R15", "scale": {}})).into_response(),
+    }
+}
+
+async fn get_avatar_rules() -> impl IntoResponse {
+    Json(serde_json::json!({
+        "defaultClothingAssetLimit": 10,
+        "allowClassicClothing": true,
+        "allowLimitedAccessories": true,
+        "allowDynamicHead": true,
+        "allowThirdParty": true,
+        "playerAvatarTypes": ["R6", "R15"]
+    }))
 }
 
 async fn get_avatar_file(Path(id): Path<String>) -> Response {
