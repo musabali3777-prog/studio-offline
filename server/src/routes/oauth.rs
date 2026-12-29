@@ -21,29 +21,11 @@ pub fn routes() -> Router<Arc<AppState>> {
             ServeFile::new("static/auth/OAuth/openid.json"),
         )
         .route("/v1/token", post(generate_token))
-        .route("/v1/userinfo", get(serve_userinfo).post(serve_userinfo))
+        .route_service(
+            "/v1/userinfo",
+            ServeFile::new("static/auth/OAuth/userinfo.json"),
+        )
         .route("/v1/authorize", get(serve_authorize))
-}
-
-async fn serve_userinfo() -> impl IntoResponse {
-    let identity: Value = match tokio::fs::read_to_string("static/user/Users/authenticated.json").await {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_else(|_| serde_json::json!({"id": 1, "name": "Roblox", "displayName": "Roblox"})),
-        Err(_) => serde_json::json!({"id": 1, "name": "Roblox", "displayName": "Roblox"}),
-    };
-    let id = identity.get("id").and_then(|v| v.as_i64()).unwrap_or(1);
-    let name = identity.get("name").and_then(|v| v.as_str()).unwrap_or("Roblox");
-    Json(serde_json::json!({
-        "sub": id.to_string(),
-        "name": name,
-        "nickname": name,
-        "preferred_username": name,
-        "profile": format!("https://www.roblox.com/users/{}/profile", id),
-        "picture": "http://localhost/headshot",
-        "age_bracket": "Age13OrOver",
-        "premium": false,
-        "roles": [],
-        "internal_user": false
-    }))
 }
 
 /// Serves the embedded-WebView authorization page and sets `.ROBLOSECURITY`
@@ -96,13 +78,6 @@ async fn generate_token() -> impl IntoResponse {
         }
     };
 
-    let identity: Value = match tokio::fs::read_to_string("static/user/Users/authenticated.json").await {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_else(|_| serde_json::json!({"id": 1, "name": "Roblox", "displayName": "Roblox"})),
-        Err(_) => serde_json::json!({"id": 1, "name": "Roblox", "displayName": "Roblox"}),
-    };
-    let identity_id = identity.get("id").and_then(|v| v.as_i64()).unwrap_or(1).to_string();
-    let identity_name = identity.get("name").and_then(|v| v.as_str()).unwrap_or("Roblox").to_string();
-
     let epoch_time_now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -125,7 +100,7 @@ async fn generate_token() -> impl IntoResponse {
     let aid = hex::encode(aid_bytes);
 
     let access_token_payload = serde_json::json!({
-        "sub": identity_id.clone(),
+        "sub": "1",
         "aid": aid,
         "scope": "age:read credentials:read openid:read premium:read profile:read roles:read",
         "jti": jti,
@@ -137,12 +112,12 @@ async fn generate_token() -> impl IntoResponse {
     });
 
     let id_token_payload = serde_json::json!({
-        "sub": identity_id.clone(),
-        "name": identity_name.clone(),
-        "nickname": identity_name.clone(),
-        "preferred_username": identity_name,
+        "sub": "1",
+        "name": "Roblox",
+        "nickname": "Roblox",
+        "preferred_username": "Roblox",
         "created_at": epoch_time_now,
-        "profile": format!("https://www.roblox.com/users/{}/profile", identity_id),
+        "profile": "https://www.roblox.com/users/1/profile",
         "picture":"http://localhost/headshot",
         "id": jti,
         "nonce":"id-roblox","jti":jti,"nbf":epoch_time_now,"exp":epoch_time_now,"iat":epoch_time_now,"iss":"https://apis.roblox.com/oauth/","aud":"1"

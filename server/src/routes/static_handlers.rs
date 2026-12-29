@@ -11,7 +11,10 @@ use std::sync::Arc;
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/v2/logout", post(logout))
-        .route("/v1/users/authenticated", get(authenticated_user))
+        .route_service(
+            "/v1/users/authenticated",
+            ServeFile::new("static/user/Users/authenticated.json"),
+        )
         .route(
             "/studio-user-settings/v1/user/studiodata/InstalledPluginsAsJson_V001",
             get(installed_plugins),
@@ -78,16 +81,6 @@ async fn user_experiences() -> impl IntoResponse {
             }
         ]
     }))
-}
-
-async fn authenticated_user() -> impl IntoResponse {
-    match tokio::fs::read("static/user/Users/authenticated.json").await {
-        Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
-            Ok(value) => Json(value).into_response(),
-            Err(_) => Json(json!({"id": 1, "name": "Roblox", "displayName": "Roblox"})).into_response(),
-        },
-        Err(_) => Json(json!({"id": 1, "name": "Roblox", "displayName": "Roblox"})).into_response(),
-    }
 }
 
 async fn logout() -> impl IntoResponse {
